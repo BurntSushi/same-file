@@ -13,7 +13,7 @@ keywords = ["same", "file", "equal", "inode"]
 license = "Unlicense/MIT"
 exclude = ["/.github"]
 edition = "2021"
-rust-version = "1.60"
+rust-version = "1.65"
 
 [target.'cfg(windows)'.dependencies.winapi-util]
 version = "0.1.1"

@@ -96,6 +96,9 @@ mod win;
 /// will compare not-equal.
 ///
 /// A handle consumes an open file resource as long as it exists.
+/// Handles created from stdin, stdout or stderr own a duplicate of that
+/// stream's resource. Dropping or transferring that duplicate does not close
+/// the process's standard stream.
 ///
 /// Equality is determined by comparing inode numbers on Unix and a combination
 /// of identifier, volume serial, and file size on Windows. Note that it's

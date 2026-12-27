@@ -1,7 +1,9 @@
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle};
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, IntoRawHandle, RawHandle,
+};
 use std::path::Path;
 
 use winapi_util as winutil;
@@ -49,16 +51,8 @@ use winapi_util as winutil;
 
 #[derive(Debug)]
 pub struct Handle {
-    kind: HandleKind,
+    file: winutil::Handle,
     key: Option<Key>,
-}
-
-#[derive(Debug)]
-enum HandleKind {
-    /// Used when opening a file or acquiring ownership of a file.
-    Owned(winutil::Handle),
-    /// Used for stdio.
-    Borrowed(winutil::HandleRef),
 }
 
 #[derive(Debug, Eq, PartialEq, Hash)]
@@ -85,19 +79,13 @@ impl PartialEq for Handle {
 
 impl AsRawHandle for crate::Handle {
     fn as_raw_handle(&self) -> RawHandle {
-        match self.0.kind {
-            HandleKind::Owned(ref h) => h.as_raw_handle(),
-            HandleKind::Borrowed(ref h) => h.as_raw_handle(),
-        }
+        self.0.file.as_raw_handle()
     }
 }
 
 impl IntoRawHandle for crate::Handle {
     fn into_raw_handle(self) -> RawHandle {
-        match self.0.kind {
-            HandleKind::Owned(h) => h.into_raw_handle(),
-            HandleKind::Borrowed(h) => h.as_raw_handle(),
-        }
+        self.0.file.into_raw_handle()
     }
 }
 
@@ -111,33 +99,42 @@ impl Handle {
     pub fn from_path<P: AsRef<Path>>(p: P) -> io::Result<Handle> {
         let h = winutil::Handle::from_path_any(p)?;
         let info = winutil::file::information(&h)?;
-        Ok(Handle::from_info(HandleKind::Owned(h), info))
+        Ok(Handle::from_info(h, info))
     }
 
     pub fn from_file(file: File) -> io::Result<Handle> {
         let h = winutil::Handle::from_file(file);
         let info = winutil::file::information(&h)?;
-        Ok(Handle::from_info(HandleKind::Owned(h), info))
+        Ok(Handle::from_info(h, info))
     }
 
-    fn from_std_handle(h: winutil::HandleRef) -> io::Result<Handle> {
+    fn from_std_handle(handle: BorrowedHandle<'_>) -> io::Result<Handle> {
+        // In a standard-handle slot, -1 means INVALID_HANDLE_VALUE. Reject it
+        // before std can interpret it as the current-process pseudo-handle.
+        const ERROR_INVALID_HANDLE: i32 = 6;
+        if handle.as_raw_handle() as isize == -1 {
+            return Err(io::Error::from_raw_os_error(ERROR_INVALID_HANDLE));
+        }
+        let h = winutil::Handle::from_file(File::from(
+            handle.try_clone_to_owned()?,
+        ));
         match winutil::file::information(&h) {
-            Ok(info) => Ok(Handle::from_info(HandleKind::Borrowed(h), info)),
+            Ok(info) => Ok(Handle::from_info(h, info)),
             // In a Windows console, if there is no pipe attached to a STD
             // handle, then GetFileInformationByHandle will return an error.
             // We don't really care. The only thing we care about is that
             // this handle is never equivalent to any other handle, which is
             // accomplished by setting key to None.
-            Err(_) => Ok(Handle { kind: HandleKind::Borrowed(h), key: None }),
+            Err(_) => Ok(Handle { file: h, key: None }),
         }
     }
 
     fn from_info(
-        kind: HandleKind,
+        file: winutil::Handle,
         info: winutil::file::Information,
     ) -> Handle {
         Handle {
-            kind: kind,
+            file,
             key: Some(Key {
                 volume: info.volume_serial_number(),
                 index: info.file_index(),
@@ -147,29 +144,23 @@ impl Handle {
     }
 
     pub fn stdin() -> io::Result<Handle> {
-        Handle::from_std_handle(winutil::HandleRef::stdin())
+        Handle::from_std_handle(io::stdin().as_handle())
     }
 
     pub fn stdout() -> io::Result<Handle> {
-        Handle::from_std_handle(winutil::HandleRef::stdout())
+        Handle::from_std_handle(io::stdout().as_handle())
     }
 
     pub fn stderr() -> io::Result<Handle> {
-        Handle::from_std_handle(winutil::HandleRef::stderr())
+        Handle::from_std_handle(io::stderr().as_handle())
     }
 
     pub fn as_file(&self) -> &File {
-        match self.kind {
-            HandleKind::Owned(ref h) => h.as_file(),
-            HandleKind::Borrowed(ref h) => h.as_file(),
-        }
+        self.file.as_file()
     }
 
     pub fn as_file_mut(&mut self) -> &mut File {
-        match self.kind {
-            HandleKind::Owned(ref mut h) => h.as_file_mut(),
-            HandleKind::Borrowed(ref mut h) => h.as_file_mut(),
-        }
+        self.file.as_file_mut()
     }
 }
 
